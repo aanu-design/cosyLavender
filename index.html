@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Dua Birthday Game • Cozy Lavender</title>
+  <style>
+    html, body { margin:0; padding:0; background:#1b1426; height:100%; overflow:hidden; font-family: ui-rounded, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial; }
+    #game { position:fixed; inset:0; }
+    /* DOM dialogue overlay */
+    .ui { position:fixed; inset:0; pointer-events:none; z-index:10; }
+    .dialogue { position:absolute; left:50%; transform:translateX(-50%); bottom:16px; width:min(1200px, 92vw); background:rgba(233,224,255,0.92); border:2px solid rgba(107,95,163,0.35); box-shadow:0 10px 30px rgba(0,0,0,0.25); border-radius:18px; padding:14px 16px 16px 16px; pointer-events:auto; }
+    .dialogue .name { font-weight:800; color:#4e437f; font-size:16px; margin-bottom:6px; display:flex; align-items:center; gap:8px; }
+    .dialogue .text { color:#2c2544; font-size:18px; line-height:1.45; min-height:28px; }
+    .dialogue .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+    .btn { pointer-events:auto; background:#bfa6ff; color:#2c2544; border:none; border-radius:12px; padding:10px 14px; font-weight:800; cursor:pointer; box-shadow:0 4px 10px rgba(0,0,0,0.25); transition:transform .06s ease, filter .2s ease; }
+    .btn[disabled]{opacity:.6}
+    .btn:hover{ filter:brightness(1.06); }
+    .center-overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:auto; z-index:11; }
+    .start-card { background:linear-gradient(180deg,#231a35,#2f2347); border:2px solid rgba(191,166,255,.35); border-radius:22px; width:min(680px,92vw); padding:28px; text-align:center; color:#EDE6FF; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+    .toast { position:absolute; top:16px; left:50%; transform:translateX(-50%); background:rgba(30,24,46,.85); color:#EDE6FF; padding:10px 14px; border-radius:12px; font-weight:700; border:1px solid rgba(191,166,255,.25); box-shadow:0 8px 24px rgba(0,0,0,.35); z-index:12; display:none;}
+  </style>
+</head>
+<body>
+  <div id="game"></div>
+
+  <div class="center-overlay" id="startScreen">
+    <div class="start-card">
+      <div class="title" style="font-weight:900;font-size:28px;margin-bottom:10px;">Happy Birthday, Dua 💜</div>
+      <div class="subtitle" style="opacity:.9;margin-bottom:18px;">A tiny cozy world — just for you.</div>
+      <button class="btn" id="btnStart" disabled>Loading…</button>
+    </div>
+  </div>
+
+  <div class="ui">
+    <div class="dialogue" id="dialogue" style="display:none">
+      <div class="name"><span id="dlgName">Name</span></div>
+      <div class="text" id="dlgText"></div>
+      <div class="row" id="dlgButtons"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">...</div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.4.0/pixi.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+  <script>
+  (async function(){
+    PIXI.settings.FAIL_IF_MAJOR_PERFORMANCE_CAVEAT = false;
+
+    const W = 2048, H = 1536;
+    const app = new PIXI.Application({ resizeTo: window, background: '#1b1426', antialias:true, autoDensity:true });
+    document.getElementById('game').appendChild(app.view);
+
+    const root = new PIXI.Container();
+    const fx = new PIXI.Container();
+    app.stage.addChild(root, fx);
+
+    // DOM dialogue elements
+    const dlgEl = {
+      el: document.getElementById('dialogue'),
+      name: document.getElementById('dlgName'),
+      text: document.getElementById('dlgText'),
+      row: document.getElementById('dlgButtons')
+    };
+
+    function toast(msg){
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.style.display = 'block';
+      clearTimeout(t._t); t._t = setTimeout(()=> t.style.display = 'none', 1500);
+    }
+
+    // Files - ensure these exactly match your filenames (case-sensitive)
+    const files = {
+      intro: 'introSprite.avif',           // <-- ADDED: intro background you downloaded
+      you: 'yourSprite.png',
+      hamsterWave: 'hamsterWave.png',
+      hamsterPet: 'hamsterPet.png',
+      hamsterWait: 'hamsterWait.png',
+      jkWave: 'jungkookWave.png',
+      jkFlirt: 'jungkookFlirt.png',
+      jkWait: 'jungkookWait.png',
+      bedroom: 'bedroomSprite.jpg',
+      music: 'musicroomSprite.jpg'
+    };
+
+    // NEW: music files (put them next to this HTML)
+    const musicFiles = {
+      introBG: 'introMusic.mp3',  // loop in all scenes except Jungkook's
+      jk: 'jkMusic.mp3'           // plays during Jungkook scenes (music room / Jungkook final)
+    };
+
+    // ===== Music system (persistent, crossfade safe) =====
+    // Uses Web Audio API so we can crossfade smoothly and avoid restart/stutter.
+    let audioCtx = null;
+    let musicNodes = {
+      intro: null,
+      jk: null
+    };
+    let audioElements = { intro: null, jk: null };
+    let isMusicInitialized = false;
+    let currentTrack = null; // 'intro' | 'jk' | null
+
+    function initMusicSystem(){
+      if(isMusicInitialized) return;
+      try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      } catch(e){
+        console.warn('Web Audio API unavailable, falling back to simple HTMLAudio playback.', e);
+        audioCtx = null;
+      }
+
+      // Create HTMLAudioElements (looping)
+      audioElements.intro = new Audio(musicFiles.introBG);
+      audioElements.intro.loop = true;
+      audioElements.jk = new Audio(musicFiles.jk);
+      audioElements.jk.loop = true;
+
+      // If WebAudio available, create source + gain nodes for each track
+      if(audioCtx){
+        // create nodes
+        ['intro','jk'].forEach(key=>{
+          const el = audioElements[key];
+          // Keep volume low by default; we'll fade in on start
+          const src = audioCtx.createMediaElementSource(el);
+          const gain = audioCtx.createGain();
+          gain.gain.value = 0; // start silent
+          src.connect(gain).connect(audioCtx.destination);
+          musicNodes[key] = { src, gain, el };
+        });
+      } else {
+        // fallback: just keep references (we'll use audioElements.* .play() and .pause())
+        musicNodes.intro = { el: audioElements.intro, gain: null };
+        musicNodes.jk = { el: audioElements.jk, gain: null };
+      }
+
+      isMusicInitialized = true;
+    }
+
+    function safePlayAudioElement(el){
+      // try-catch due to possible promise rejection from autoplay policies (should be triggered by Start click)
+      try { const p = el.play(); if(p && p.catch) p.catch(()=>{}); } catch(e){ /* ignore */ }
+    }
+
+    function fadeToTrack(targetKey, fadeDuration = 1.0){
+      if(!isMusicInitialized) return;
+      if(currentTrack === targetKey) return; // already playing target
+      const now = audioCtx ? audioCtx.currentTime : Date.now()/1000;
+
+      // If WebAudio exists, crossfade via gain ramps
+      if(audioCtx){
+        const otherKey = (targetKey === 'intro') ? 'jk' : 'intro';
+        const targetNode = musicNodes[targetKey];
+        const otherNode = musicNodes[otherKey];
+
+        // start playing both elements if not yet started (keeps them alive and synced)
+        safePlayAudioElement(targetNode.el);
+        safePlayAudioElement(otherNode.el);
+
+        // schedule linear ramp
+        const tg = targetNode.gain.gain;
+        const og = otherNode.gain.gain;
+        // cancel any scheduled values then ramp
+        tg.cancelScheduledValues(now); og.cancelScheduledValues(now);
+        tg.setValueAtTime(tg.value, now);
+        og.setValueAtTime(og.value, now);
+        tg.linearRampToValueAtTime(1.0, now + fadeDuration);
+        og.linearRampToValueAtTime(0.0, now + fadeDuration);
+
+        currentTrack = targetKey;
+      } else {
+        // fallback: HTMLAudioElement approach — start target and pause other (no smooth fade)
+        const targetEl = musicNodes[targetKey].el;
+        const otherEl = musicNodes[(targetKey === 'intro') ? 'jk' : 'intro'].el;
+        safePlayAudioElement(targetEl);
+        // quickly set volume ramp on targetEl (best effort)
+        try {
+          targetEl.volume = 1;
+          otherEl.volume = 0;
+          otherEl.pause();
+        } catch(e){}
+        currentTrack = targetKey;
+      }
+    }
+
+    function startIntroMusicIfNeeded(){
+      initMusicSystem();
+      // Resume AudioContext if suspended (must be triggered by gesture)
+      if(audioCtx && audioCtx.state === 'suspended'){
+        audioCtx.resume().catch(()=>{});
+      }
+      // If first time, ensure both audio elements are played (they start silent if using gains)
+      if(audioCtx){
+        // start both elements so their internal decoding loops start and they won't stutter later
+        safePlayAudioElement(musicNodes.intro.el);
+        safePlayAudioElement(musicNodes.jk.el);
+        // fade into intro
+        // small timeout to ensure playback has started; using requestAnimationFrame for minimal delay
+        requestAnimationFrame(()=> fadeToTrack('intro', 1.0));
+      } else {
+        // fallback: just play intro element
+        safePlayAudioElement(musicNodes.intro.el);
+        currentTrack = 'intro';
+      }
+    }
+
+    function switchToJK(){
+      fadeToTrack('jk', 0.9);
+    }
+    function switchToIntro(){
+      fadeToTrack('intro', 0.9);
+    }
+
+    // =====================================================
+
+    // load image helper
+    function loadImage(url){
+      return new Promise((resolve,reject)=>{
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = ()=> resolve(img);
+        img.onerror = ()=> reject(new Error('Failed to load: ' + url));
+        img.src = url;
+      });
+    }
+
+    function pickKeyColorFromImage(img){
+      const c = document.createElement('canvas');
+      c.width = Math.min(6, img.width); c.height = Math.min(6, img.height);
+      const ctx = c.getContext('2d'); ctx.drawImage(img,0,0,c.width,c.height);
+      const data = ctx.getImageData(0,0,c.width,c.height).data;
+      let r=0,g=0,b=0,cnt=0;
+      for(let y=0;y<2;y++) for(let x=0;x<2;x++){ const i=((y*c.width)+x)*4; r+=data[i]; g+=data[i+1]; b+=data[i+2]; cnt++; }
+      return { r: Math.round(r/cnt), g: Math.round(g/cnt), b: Math.round(b/cnt) };
+    }
+
+
+    const T = {};
+
+    // Preload and prepare textures
+    async function preload(){
+      // INTRO background (AVIF) - load first so intro uses it
+      try { const introImg = await loadImage(files.intro); T.intro = PIXI.Texture.from(introImg); console.log('Loaded introSprite.avif'); } catch(e){ console.warn('intro missing', e); T.intro = null; toast('Missing introSprite.avif'); }
+
+      // backgrounds
+      try { const bedImg = await loadImage(files.bedroom); T.bedroom = PIXI.Texture.from(bedImg); } catch(e){ console.warn('bedroom missing', e); T.bedroom = null; toast('Missing bedroomSprite.jpg'); }
+      try { const musImg = await loadImage(files.music); T.musicroom = PIXI.Texture.from(musImg); } catch(e){ console.warn('music missing', e); T.musicroom = null; toast('Missing musicroomSprite.jpg'); }
+
+      // YOU -> chroma-key
+      try {
+        const img = await loadImage(files.you);
+        const key = pickKeyColorFromImage(img);
+        T.you = makeTransparentTextureFromImage(img, key, 56);
+      } catch(e){ console.warn('yourSprite failed', e); T.you = PIXI.Texture.from(files.you); }
+
+      // HAMSTER states -> chroma-key
+      for(const k of ['hamsterWave','hamsterPet','hamsterWait']){
+        try { const img = await loadImage(files[k]); const key = pickKeyColorFromImage(img); T[k] = makeTransparentTextureFromImage(img, key, 56); }
+        catch(e){ console.warn(k + ' failed', e); T[k] = PIXI.Texture.from(files[k]); }
+      }
+
+      // JUNGKOOK states -> DO NOT chroma-key
+      for(const k of ['jkWave','jkFlirt','jkWait']){
+        try { const img = await loadImage(files[k]); T[k] = PIXI.Texture.from(img); } catch(e){ console.warn(k + ' failed', e); T[k] = PIXI.Texture.from(files[k]); }
+      }
+
+      console.log('Preload done', Object.keys(T));
+    }
+
+    // ensure player not present in JK scenes
+    function removePlayerIfPresent(){
+      for(let i = root.children.length - 1; i >= 0; i--){
+        const ch = root.children[i];
+        if(ch && ch._role === 'player') root.removeChild(ch);
+      }
+    }
+
+    // Sprite factories
+    function makePlayer(){
+      const s = new PIXI.Sprite(T.you || PIXI.Texture.EMPTY);
+      s.anchor.set(0.5);
+      if(s.width > W * 0.18) s.scale.set((W * 0.2) / s.width);
+      s._role = 'player';
+      gsap.to(s, { y: '+=6', duration: 1.6, yoyo: true, repeat: -1, ease: 'sine.inOut' });
+      return s;
+    }
+
+    // global setCenteredHitArea used across functions
+    function setCenteredHitArea(container, spriteRef){
+      if(!spriteRef) return;
+      const b = spriteRef.getLocalBounds();
+      container.hitArea = new PIXI.Rectangle(-b.width/2, -b.height/2, b.width, b.height);
+    }
+
+    function makeHamster(){
+      const c = new PIXI.Container();
+      const wave = new PIXI.Sprite(T.hamsterWave || PIXI.Texture.EMPTY);
+      const pet = new PIXI.Sprite(T.hamsterPet || PIXI.Texture.EMPTY);
+      const wait = new PIXI.Sprite(T.hamsterWait || PIXI.Texture.EMPTY);
+
+      [wave,pet,wait].forEach(s=>{
+        s.anchor.set(0.5);
+        if(s.width > W * 0.12) s.scale.set((W*0.08) / s.width);
+        c.addChild(s);
+      });
+
+      wave.visible = false; pet.visible = false; wait.visible = true;
+      c.state = { wave, pet, wait, current: wait };
+      c.setState = (name)=>{ Object.values(c.state).forEach(x=> x.visible = false); if(c.state[name]) c.state[name].visible = true; c.state.current = c.state[name]; setCenteredHitArea(c, c.state.current); };
+
+      setCenteredHitArea(c, wait);
+
+      c.interactive = true; c.cursor = 'pointer';
+      c.on('pointerdown', ()=>{
+        // update text only — KEEP existing buttons (so Done stays visible)
+        c.setState('pet');
+        petFX(c.x, c.y - 28);
+        gsap.to(c.scale, { x: c.scale.x * 1.12, y: c.scale.y * 1.12, duration: .12, yoyo: true, repeat: 1, onComplete: ()=> c.setState('wait') });
+        // use showTextOnly so the dialog buttons are preserved
+        showTextOnly('Hamster', 'Squeak squeak 🐹 I like you already!');
+      });
+      c.on('pointerover', ()=> c.setState('wave'));
+      c.on('pointerout', ()=> c.setState('wait'));
+      return c;
+    }
+
+    function makeJungkook(){
+      const c = new PIXI.Container();
+      const wave = new PIXI.Sprite(T.jkWave || PIXI.Texture.EMPTY);
+      const flirt = new PIXI.Sprite(T.jkFlirt || PIXI.Texture.EMPTY);
+      const wait = new PIXI.Sprite(T.jkWait || PIXI.Texture.EMPTY);
+      [wave,flirt,wait].forEach(s=>{
+        s.anchor.set(0.5);
+        if(s.width > W * 0.28) s.scale.set((W*0.18) / s.width);
+        c.addChild(s);
+      });
+      wave.visible=false; flirt.visible=false; wait.visible=true;
+      c.state = { wave,flirt,wait, current: wait };
+      c.setState = (name)=>{ Object.values(c.state).forEach(x=> x.visible = false); if(c.state[name]) c.state[name].visible = true; c.state.current = c.state[name]; };
+      return c;
+    }
+
+    // FX
+    function petFX(x,y){
+      for(let i=0;i<6;i++){
+        const g = new PIXI.Graphics().beginFill(0xff86b3).drawCircle(0,0,6).endFill();
+        g.x = x; g.y = y; fx.addChild(g);
+        gsap.to(g, { x: x + (Math.random()*60 - 30), y: y - (20 + Math.random()*40), alpha: 0, duration: .8, ease: 'sine.out', onComplete: ()=> g.destroy() });
+      }
+    }
+    function startFireworks(){
+      const id = setInterval(()=> {
+        const cx = 200 + Math.random()*(W-400), cy = 200 + Math.random()*500;
+        const count = 26 + Math.floor(Math.random()*12);
+        for(let i=0;i<count;i++){
+          const p = new PIXI.Graphics().beginFill(0xffffff).drawCircle(0,0,3).endFill();
+          p.tint = PIXI.utils.string2hex(['#E6D9FF','#FFCDE6','#C8B6FF','#FFD6A5'][i%4]);
+          p.x = cx; p.y = cy; fx.addChild(p);
+          const a = (i/count) * Math.PI * 2;
+          gsap.to(p, { x: cx + Math.cos(a)*160, y: cy + Math.sin(a)*160, alpha: 0, duration: 0.9 + Math.random()*.4, ease: 'power1.out', onComplete: ()=> p.destroy() });
+        }
+      }, 600);
+      return ()=> clearInterval(id);
+    }
+
+    // ------------------------
+    // Dialogue helpers (DOM)
+    // ------------------------
+    dlgEl._typeInterval = null;
+    function showLine(name, line, buttons){
+      dlgEl.name.textContent = name;
+      if(dlgEl._typeInterval) { clearInterval(dlgEl._typeInterval); dlgEl._typeInterval = null; }
+      dlgEl.text.textContent = '';
+      let i = 0;
+      dlgEl._typeInterval = setInterval(()=> {
+        dlgEl.text.textContent += line[i++] || '';
+        if(i >= line.length) { clearInterval(dlgEl._typeInterval); dlgEl._typeInterval = null; }
+      }, 12);
+
+      if(buttons !== undefined){
+        dlgEl.row.innerHTML = '';
+        (buttons || []).forEach(b=>{
+          const btn = document.createElement('button');
+          btn.className = 'btn';
+          btn.textContent = b.label;
+          btn.onclick = b.onClick;
+          dlgEl.row.appendChild(btn);
+        });
+      }
+      dlgEl.el.style.display = 'block';
+    }
+    function showTextOnly(name, line){
+      showLine(name, line, undefined);
+    }
+
+    // ------------------------
+    // Scenes
+    // ------------------------
+    let stopFW = null;
+
+    function clearStage(){
+      root.removeChildren();
+      fx.removeChildren();
+    }
+
+    function sceneIntro(){
+      clearStage();
+      // Use intro image if loaded (covers intro scene until hamster scene)
+      if(T.intro){
+        const bg = new PIXI.Sprite(T.intro);
+        // fill renderer area with intro image
+        bg.width = app.renderer.width;
+        bg.height = app.renderer.height;
+        root.addChild(bg);
+      } else {
+        // fallback gradient if intro image missing
+        const bg = new PIXI.Sprite(makeGradient(W, H, 0x231a35, 0x2c2347));
+        bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      }
+
+      // subtle stars / fireworks still over introBG
+      const stars = new PIXI.Graphics(); stars.alpha = .08;
+      for(let i=0;i<180;i++) stars.beginFill(0xBFA6FF).drawCircle(Math.random()*app.renderer.width, Math.random()*app.renderer.height, Math.random()*2).endFill();
+      root.addChild(stars);
+
+      // Add player on the RIGHT side here
+      // Controlled drawing coords:
+      //   player.x = app.renderer.width * 0.82  (right-side)
+      //   player.y = app.renderer.height * 0.62 (slightly above vertical center)
+      removePlayerIfPresent();
+      const player = makePlayer();
+      player.x = app.renderer.width * 0.9;  // <-- controlled coordinate (player right side)
+      player.y = app.renderer.height * 0.7; // <-- controlled coordinate (player vertical)
+      root.addChild(player);
+
+      stopFW = startFireworks();
+
+      // ensure intro music is playing
+      startIntroMusicIfNeeded();
+      // ensure intro is active
+      switchToIntro();
+
+      showLine('Ayan', 'Happy Birthday, gorgeous 🎆 I’ve got a little surprise for you!', [
+        { label: 'Next', onClick: ()=> { if(stopFW) stopFW(); scenePets(); } }
+      ]);
+    }
+
+    function scenePets(){
+      // Ensure everything else is cleared and fireworks stopped — we only want the bedroom, hamster and player present.
+      clearStage();
+      if(stopFW){ stopFW(); stopFW = null; }
+
+      // Bedroom background (image) — fills renderer area
+      if(T.bedroom){
+        const bg = new PIXI.Sprite(T.bedroom); bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      }
+
+      // Hamster centered on the bedroom
+      // Controlled drawing coords:
+      //   hamster.x = app.renderer.width / 2   (center)
+      //   hamster.y = app.renderer.height * 0.55 (slightly above bottom)
+      const hamster = makeHamster();
+      hamster.x = app.renderer.width /3;      // <-- controlled coordinate (center horizontally)
+      hamster.y = app.renderer.height * 0.55;  // <-- controlled coordinate (vertical)
+      hamster.scale.set(0.55);                 // minimized size
+      setCenteredHitArea(hamster, hamster.state.current);
+      root.addChild(hamster);
+
+      // Player visible on the RIGHT in bedroom
+      // Controlled drawing coords:
+      //   player.x = app.renderer.width * 0.82  (right-side)
+      //   player.y = app.renderer.height * 0.62 (slightly above vertical center)
+      removePlayerIfPresent();
+      const player = makePlayer();
+      player.x = app.renderer.width * 0.44;  // <-- controlled coordinate
+      player.y = app.renderer.height * 0.62; // <-- controlled coordinate
+      player.scale.set(player.scale.x * 0.85); // scale down a bit
+      root.addChild(player);
+
+      // ensure intro music playing (this is a non-JK scene)
+      switchToIntro();
+
+      // Done button is provided so user explicitly moves on.
+      // (Petting the hamster updates the text only and DOES NOT remove this button)
+      showLine('Ayan', 'First surprise: your tiny zoo. Tap the hamster!', [
+        { label: 'Done', onClick: ()=> sceneMusicRoom() }
+      ]);
+    }
+
+    function sceneMusicRoom(){
+      clearStage();
+
+      // Ensure player is NOT visible in any scene with Jungkook:
+      removePlayerIfPresent(); // <-- ensures player is not present in this scene
+
+      // music room background — use the loaded sprite if available so it persists.
+      if(T.musicroom){
+        const bg = new PIXI.Sprite(T.musicroom); bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      } else {
+        const bg = new PIXI.Sprite(makeGradient(W,H,0x2c2347,0x3f2f62)); bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      }
+
+      // Stage area (visual)
+      const stage = new PIXI.Graphics();
+      stage.beginFill(0x000000, 0.12).drawRoundedRect(app.renderer.width*0.08, app.renderer.height*0.58, app.renderer.width*0.84, 220, 28).endFill();
+      root.addChild(stage);
+
+      // Jungkook centered in the musicroom
+      // Controlled drawing coords:
+      //   jk.x = app.renderer.width / 2  (center horizontally)
+      //   jk.y = app.renderer.height * 0.55 (slightly above center vertically)
+      const jk = makeJungkook();
+      jk.x = app.renderer.width / 2;      // <-- center x in musicroom
+      jk.y = app.renderer.height * 0.55;  // <-- vertical placement in musicroom
+      root.addChild(jk);
+
+      // switch to JK music (crossfade)
+      initMusicSystem(); // ensure ready if not already
+      switchToJK();
+
+      showLine('Jungkook', 'Mic check 1, 2, 3 🎤', [
+        { label: 'Next', onClick: ()=> sceneBangtanFinal() }
+      ]);
+    }
+
+    function sceneBangtanFinal(){
+      clearStage();
+
+      // Use the musicroom sprite for the background here as well so it remains visible
+      if(T.musicroom){
+        const bg = new PIXI.Sprite(T.musicroom); bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      } else {
+        const bg = new PIXI.Sprite(makeGradient(W,H,0x2c2347,0x3f2f62)); bg.width = app.renderer.width; bg.height = app.renderer.height; root.addChild(bg);
+      }
+
+      // Stage area (visual)
+      const stage = new PIXI.Graphics();
+      stage.beginFill(0x000000, 0.12).drawRoundedRect(app.renderer.width*0.08, app.renderer.height*0.58, app.renderer.width*0.84, 220, 28).endFill();
+      root.addChild(stage);
+
+      // Jungkook centered (main interaction)
+      const jk = makeJungkook();
+      jk.x = app.renderer.width / 2;      // <-- JK center x
+      jk.y = app.renderer.height * 0.55;  // <-- JK center y
+      root.addChild(jk);
+
+      // ensure JK music playing (if not already)
+      initMusicSystem();
+      switchToJK();
+
+      // lines with pose switching. When JK finishes all lines and the dialogue
+      // tries to show the final 'Ayan' text, we REDRAW the player (so you appear after JK's last line).
+      const lines = [
+        { text:'Mic check 1, 2, 3 🎤', state:'wave' },
+        { text:'Happy Birthday, gorgeous 💜', state:'flirt' },
+        { text:'Remember, do not let anyone break your shine ✨', state:'wait' },
+        { text:'And if the world gets loud, we’ll sing you quiet.', state:'wave' },
+        { text:'Also… see you at the wedding hall 😉', state:'flirt' } // <-- after this line finishes, player will be redrawn
+      ];
+      let idx = 0;
+      function nextLine(){
+        if(idx < lines.length){
+          jk.setState(lines[idx].state);
+          // show 'Next' or 'Finish' button
+          showLine('Jungkook', lines[idx].text, [
+            { label: idx < lines.length - 1 ? 'Next' : 'Finish', onClick: nextLine }
+          ]);
+          idx++;
+        } else {
+          // REMOVE JUNGKOOK BEFORE REDRAWING PLAYER so he isn't visible after redraw
+          try{ root.removeChild(jk); jk.destroy({ children: true }); }catch(e){}
+
+          // REDRAW PLAYER HERE (after JK's final line and when the user clicked "Finish")
+          // Controlled drawing coordinates:
+          //   player.x = app.renderer.width * 0.75
+          //   player.y = app.renderer.height * 0.62
+          removePlayerIfPresent();
+          const player = makePlayer();
+          player.x = app.renderer.width * 0.45;  // <-- controlled coordinate (player reappears here)
+          player.y = app.renderer.height * 0.62; // <-- controlled coordinate (vertical)
+          root.addChild(player);
+
+          // Switch back to intro music now that JK is gone
+          switchToIntro();
+
+          // Now show final Ayan line (we remove buttons by passing empty array)
+          showLine('Ayan', 'Happy Birthday once more… and yes, I’m keeping the crown 👑', []);
+        }
+      }
+      nextLine();
+    }
+
+    // decorate bedroom so it looks cute even if bedroom image is flat
+    function makeDecorLayer(){
+      const c = new PIXI.Container();
+      const bedX = app.renderer.width * 0.08, bedW = app.renderer.width * 0.44, bedY = app.renderer.height * 0.42;
+      const bed = new PIXI.Graphics();
+      bed.beginFill(0xCDB8FF).drawRoundedRect(bedX, bedY-80, bedW, 120, 20).endFill();
+      bed.beginFill(0xFFF7FF).drawRoundedRect(bedX+8, bedY-24, bedW-16, 80, 12).endFill();
+      bed.beginFill(0xE9D6FF).drawRoundedRect(bedX+8, bedY+14, bedW-16, 36, 10).endFill();
+      bed.beginFill(0xFFFFFF).drawRoundedRect(bedX+20, bedY-40, 160, 36, 8).endFill();
+      c.addChild(bed);
+      const rug = new PIXI.Graphics(); rug.beginFill(0xFFD6F0).drawRoundedRect(bedX+app.renderer.width*0.14, bedY+110, 360, 120, 40).endFill(); c.addChild(rug);
+      const table = new PIXI.Graphics(); const tx = bedX + bedW - 24, ty = bedY-10; table.beginFill(0xD1C0FF).drawRect(tx,ty,64,64).endFill(); table.beginFill(0xB997FF).drawRect(tx+12,ty-28,40,28).endFill(); table.beginFill(0xFFF1FF).drawCircle(tx+32,ty-46,22).endFill(); c.addChild(table);
+      return c;
+    }
+
+    // fallback gradient generator
+    function makeGradient(w,h,a,b){
+      const g = new PIXI.Graphics();
+      const rt = PIXI.RenderTexture.create({ width: w, height: h });
+      const steps = 12;
+      for(let i=0;i<steps;i++){ const t = i/(steps-1); const c = lerpColor(a,b,t); g.beginFill(c).drawRect(0, h*t - h/steps/2, w, h/steps).endFill(); }
+      app.renderer.render(g, { renderTexture: rt });
+      g.destroy(true);
+      return rt;
+    }
+    function lerpColor(a,b,t){ const ar=(a>>16)&255, ag=(a>>8)&255, ab=a&255; const br=(b>>16)&255, bg=(b>>8)&255, bb=b&255; const rr=Math.round(ar+(br-ar)*t), rg=Math.round(ag+(bg-ag)*t), rb=Math.round(ab+(bb-ab)*t); return (rr<<16)|(rg<<8)|rb; }
+
+    // ------------------------
+    // Start: preload then enable Start
+    // ------------------------
+    try {
+      await preload();
+      document.getElementById('btnStart').textContent = 'Start';
+      document.getElementById('btnStart').disabled = false;
+    } catch(e){
+      console.error('preload error', e);
+      document.getElementById('btnStart').textContent = 'Start (partial)';
+      document.getElementById('btnStart').disabled = false;
+      toast('Some assets failed to load — check console.');
+    }
+
+    // Start button
+ document.getElementById('btnStart').addEventListener('click', ()=>{
+  // audio system you already made
+  initMusicSystem();
+  if(audioCtx && audioCtx.state === 'suspended'){ audioCtx.resume().catch(()=>{}); }
+
+  // <-- NEW: direct play fallback that ties the file play to the user gesture
+  const introAudio = document.getElementById('introAudio');
+  if(introAudio){
+    introAudio.play().catch(err=>{
+      console.warn('introAudio.play() rejected:', err);
+    });
+  }
+
+  // keep your existing logic that sets up WebAudio / crossfades
+  startIntroMusicIfNeeded();
+
+  document.getElementById('startScreen').style.display = 'none';
+  sceneIntro();
+});
+
+
+    // helpful debug
+    console.log('Textures loaded:', Object.keys(T));
+
+    // expose small helper for debugging
+    window._game = { root, fx, T, removePlayerIfPresent, musicNodes, audioElements, audioCtx };
+
+  })();
+  </script>
+</body>
+</html>
